@@ -1,0 +1,66 @@
+data:
+  train_files: ${runtime.data_root}/verl-agent/alfworld_paper/text/train.parquet
+  val_files: ${runtime.data_root}/verl-agent/alfworld_paper/text/test.parquet
+  max_prompt_length: 2048
+  train_batch_size: 16
+  val_batch_size: 128
+  truncation: error
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3-4B
+  actor:
+    ppo_mini_batch_size: 256
+    ppo_micro_batch_size_per_gpu: 8
+    invalid_action_penalty_coef: 0.1
+    kl_loss_coef: 0.01
+    optim:
+      lr_warmup_steps_ratio: 0.0
+    use_sdar_loss: false
+    use_sdl_loss: false
+    pg_loss_coef: 1.0
+  ref:
+    log_prob_micro_batch_size_per_gpu: 8
+  rollout:
+    prompt_length: 2048
+    gpu_memory_utilization: 0.45
+    tensor_model_parallel_size: 2
+    max_num_batched_tokens: 8192
+    log_prob_micro_batch_size_per_gpu: 8
+    val_kwargs:
+      temperature: 0.4
+      do_sample: true
+critic:
+  model:
+    tokenizer_path: Qwen/Qwen3-4B
+  ppo_mini_batch_size: 64
+reward_model:
+  model:
+    input_tokenizer: Qwen/Qwen3-4B
+algorithm:
+  rica:
+    enabled: false
+    token_influence:
+      enabled: false
+      strength: 0.1
+  sdar:
+    sdar_coef: 0.0
+    skills_dir: skills/alfworld
+  rlsd:
+    rlsd_lambda: 0.5
+    warmdown_steps: 100
+    clip_eps: 0.2
+    skills_dir: skills/alfworld
+    skill_all: false
+trainer:
+  project_name: verl_agent_alfworld
+  save_freq: -1
+  max_actor_ckpt_to_keep: 1
+  max_critic_ckpt_to_keep: 1
+  rica_save_best_only: false
+  webshop_generation_guard_steps: 0
+env:
+  env_name: alfworld/AlfredTWEnv
+  max_steps: 50
+  history_length: 2
+  search:
+    search_url: http://127.0.0.1:8000/retrieve

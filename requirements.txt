@@ -1,0 +1,5 @@
+-e .[vllm]
+flash-attn
+liger-kernel
+uvicorn
+fastapi
