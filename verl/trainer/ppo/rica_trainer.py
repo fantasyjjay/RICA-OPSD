@@ -61,6 +61,7 @@ class RICATrainer(SkillSDRayTrainer):
             warmdown_start_step=int(cfg.get("warmdown_start_step", 120)),
             warmdown_end_step=int(cfg.get("warmdown_end_step", 150)),
             warmdown_min_strength=float(cfg.get("warmdown_min_strength", 0.0)),
+            shuffle_outcomes=bool(cfg.get("shuffle_outcomes", False)),
             shuffle_credit=bool(cfg.get("shuffle_credit", False)),
             shuffle_seed=int(cfg.get("shuffle_seed", 20260827)),
         )

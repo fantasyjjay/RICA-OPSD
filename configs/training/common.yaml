@@ -249,6 +249,7 @@ algorithm:
     warmdown_start_step: 150
     warmdown_end_step: 150
     warmdown_min_strength: 0.0
+    shuffle_outcomes: false
     shuffle_credit: false
     shuffle_seed: 20260827
     token_influence:

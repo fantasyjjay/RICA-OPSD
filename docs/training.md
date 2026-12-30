@@ -106,6 +106,12 @@ Multiply each rate by 100 for the paper tables.
 The seven subsets are `nq`, `triviaqa`, `popqa`, `hotpotqa`, `2wikimultihopqa`,
 `musique` and `bamboogle`. The overall SearchQA success rate weights individual examples.
 
+Within each subset, sum the number of successes and divide by the total number
+of evaluated trajectories. For example, the two Bamboogle portions of 124 and 1
+questions carry weights 124/125 and 1/125. To recompute older results, use the
+per-trajectory outcomes or each subset's per-batch success counts and totals.
+If only the old aggregated rates remain, evaluate the saved checkpoints again.
+
 The final checkpoint includes `rica_state.pt`. The 4B and 8B profiles check for
 110 and 220 GiB of free space respectively before saving. Per-step CreditLens
 diagnostics are in `reports/rica_token_influence.jsonl`. The first batch supplies

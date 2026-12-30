@@ -50,6 +50,7 @@ class RICATrainingConfig:
     warmdown_min_strength: float = 0.0
     shuffle_credit: bool = False
     shuffle_seed: int = 20260827
+    shuffle_outcomes: bool = False
 
     def validate(self) -> None:
         if self.history_steps < 1:
@@ -334,6 +335,13 @@ class RICATrainingState:
         ):
             raise ValueError("advantages and response mask must match the adjusted rows")
 
+        # Permute once per update, after grouping rows by trajectory. Only RICA
+        # sees these labels, including terminal conditioning, the gate and history.
+        if self.config.shuffle_outcomes and step.outcomes.numel() > 1:
+            generator = torch.Generator().manual_seed(self.config.shuffle_seed + step.global_step)
+            order = torch.randperm(step.outcomes.numel(), generator=generator)
+            step = replace(step, outcomes=step.outcomes[order])
+
         history_sequences = [
             sequence for historical_step in self.history for sequence in historical_step.sequences
         ]
@@ -447,6 +455,7 @@ class RICATrainingState:
     def state_dict(self) -> dict:
         return {
             "version": self.state_version,
+            "outcome_shuffle_seed": self.config.shuffle_seed if self.config.shuffle_outcomes else None,
             "history": self.history,
             "heldout_predictions": self.heldout_predictions,
             "heldout_outcomes": self.heldout_outcomes,
@@ -458,6 +467,10 @@ class RICATrainingState:
     def load_state_dict(self, state: dict) -> None:
         if int(state.get("version", -1)) != self.state_version:
             raise ValueError("unsupported RICA state version")
+        # Older checkpoints contain unpermuted histories and have no seed field.
+        expected_seed = self.config.shuffle_seed if self.config.shuffle_outcomes else None
+        if state.get("outcome_shuffle_seed") != expected_seed:
+            raise ValueError("RICA checkpoint has a different outcome shuffle setting or seed")
         self.history = list(state["history"])[-self.config.history_steps :]
         window = self.config.reliability_window_steps
         self.heldout_predictions = list(state["heldout_predictions"])[-window:]

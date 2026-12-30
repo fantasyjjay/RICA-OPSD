@@ -18,6 +18,15 @@ SPEC.loader.exec_module(launcher)
 
 
 class PublicTrainingTests(unittest.TestCase):
+    def test_shuffle_outcomes_keeps_creditlens_and_turn_order(self):
+        for task in ("alfworld", "webshop"):
+            args = ("rica", task, "4b", 0, Path("./run"), Path("./data"))
+            self.assertFalse(launcher.build_config(*args).algorithm.rica.shuffle_outcomes)
+            cfg = launcher.build_config(*args, overrides=["algorithm.rica.shuffle_outcomes=true"])
+            self.assertTrue(cfg.algorithm.rica.shuffle_outcomes)
+            self.assertFalse(cfg.algorithm.rica.shuffle_credit)
+            self.assertTrue(cfg.algorithm.rica.token_influence.enabled)
+
     def test_agentopsd_profiles_and_native_trainer_route(self):
         for task in ("alfworld", "search", "webshop"):
             for size in ("4b", "8b"):

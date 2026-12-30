@@ -277,6 +277,7 @@ algorithm:
     warmdown_start_step: 120
     warmdown_end_step: 150
     warmdown_min_strength: 0.0
+    shuffle_outcomes: False
     shuffle_credit: False
     shuffle_seed: 20260827
     # Optional token attribution of the same frozen HMM, not a raw-gap gate.

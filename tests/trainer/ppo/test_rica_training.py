@@ -1,3 +1,6 @@
+from dataclasses import replace
+
+import pytest
 import torch
 
 from verl.trainer.ppo.rica_training import (
@@ -164,3 +167,55 @@ def test_late_warmdown_reduces_credit_strength():
     assert state._effective_credit_strength(10) == 0.2
     assert state._effective_credit_strength(15) == 0.1
     assert state._effective_credit_strength(20) == 0.0
+
+
+def test_shuffle_outcomes_per_trajectory_preserves_rate_and_original_inputs():
+    cfg = RICATrainingConfig(shuffle_outcomes=True, shuffle_seed=13)
+    state = RICATrainingState(cfg)
+    reference = RICATrainingState(replace(cfg, shuffle_outcomes=False))
+    for update in (1, 2, 3):
+        step, advantages, mask = _make_step(update)
+        original = step.outcomes.clone()
+        original_advantages = advantages.clone()
+        order = torch.randperm(len(step.trajectory_ids), generator=torch.Generator().manual_seed(13 + update))
+        expected = original[order]
+        assert not torch.equal(original, expected)
+
+        # Exercise the terminal anchor even when random labels would close the gate.
+        if update == 3:
+            state.current_gate = reference.current_gate = replace(reference.current_gate, enabled=True)
+        tokens = [torch.stack((turn - 0.1, turn + 0.1)) for seq in step.sequences for turn in seq]
+        kwargs = dict(max_episode_steps=4, row_token_features=tokens)
+        actual = state.process_step(step, advantages, mask, **kwargs)
+        manual = reference.process_step(
+            replace(step, outcomes=expected), original_advantages, mask, **kwargs
+        )
+        torch.testing.assert_close(step.outcomes, original)
+        torch.testing.assert_close(advantages, original_advantages)
+        torch.testing.assert_close(state.history[-1].outcomes, expected)
+        assert state.history[-1].outcomes.sum() == original.sum()
+        assert state.history[-1].trajectory_ids == step.trajectory_ids
+        assert actual.current_brier == pytest.approx(manual.current_brier)
+        torch.testing.assert_close(actual.row_credit, manual.row_credit)
+        torch.testing.assert_close(actual.multiplier, manual.multiplier)
+        if update >= 2:
+            torch.testing.assert_close(state.heldout_outcomes[-1], expected)
+        if update == 2:
+            restored = RICATrainingState(cfg)
+            restored.load_state_dict(state.state_dict())
+            state = restored
+    assert actual.gate_enabled
+    assert actual.row_token_influence is not None
+    torch.testing.assert_close(actual.row_token_influence, manual.row_token_influence)
+
+
+def test_outcome_shuffle_checkpoint_isolation_and_legacy_resume():
+    normal = RICATrainingState(RICATrainingConfig())
+    legacy = normal.state_dict()
+    legacy.pop("outcome_shuffle_seed")
+    normal.load_state_dict(legacy)
+    ablation = RICATrainingState(RICATrainingConfig(shuffle_outcomes=True))
+    with pytest.raises(ValueError, match="outcome shuffle"):
+        ablation.load_state_dict(legacy)
+    with pytest.raises(ValueError, match="outcome shuffle"):
+        normal.load_state_dict(ablation.state_dict())

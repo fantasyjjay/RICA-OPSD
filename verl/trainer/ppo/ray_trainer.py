@@ -362,6 +362,11 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_re
     return data
 
 
+def _weighted_mean_success_rate(batch_rates, batch_sample_counts):
+    """Weight each batch by the number of trajectories contributing to this metric."""
+    return float(np.average(batch_rates, weights=batch_sample_counts))
+
+
 @contextmanager
 def _timer(name: str, timing_raw: Dict[str, float]):
     """Context manager for timing code execution.
@@ -381,6 +386,25 @@ def _timer(name: str, timing_raw: Dict[str, float]):
     if name not in timing_raw:
         timing_raw[name] = 0
     timing_raw[name] += timer.last
+
+
+def _mean_reward_per_trajectory(reward_tensor, data_sources, traj_uids):
+    """Mean episode reward per data source, one entry per trajectory.
+
+    Validation batches hold one row per active (trajectory, step) pair, and
+    every step row of a trajectory carries the same broadcast episode reward
+    (see ``EpisodeRewardManager``). Averaging over all rows would weight each
+    trajectory by its episode length, so keep only the first row per
+    ``traj_uid`` — the same dedup ``_validate`` already applies to tool-call
+    counts — and average one reward per trajectory per data source.
+    """
+    rewards = np.asarray(reward_tensor, dtype=np.float64)
+    _, unique_idx = np.unique(np.asarray(traj_uids), return_index=True)
+    unique_sources = np.asarray(data_sources)[unique_idx]
+    data_source_reward = {}
+    for reward, data_source in zip(rewards[unique_idx], unique_sources):
+        data_source_reward.setdefault(str(data_source), []).append(float(reward))
+    return {k: float(np.mean(v)) for k, v in data_source_reward.items()}
 
 
 class RayPPOTrainer:
@@ -695,7 +719,8 @@ class RayPPOTrainer:
         data_source_lst = []
         tool_calling_list = []
         traj_uid_list = []
-        success_rate_dict = {}
+        success_rate_dict = defaultdict(list)
+        success_rate_sample_counts = defaultdict(list)
 
         # Lists to collect samples for the table
         sample_inputs = []
@@ -780,15 +805,12 @@ class RayPPOTrainer:
             data_source_lst.append(test_batch.non_tensor_batch.get('data_source', ['unknown'] * reward_tensor.shape[0]))
             tool_calling_list.append(test_output_gen_batch.non_tensor_batch['tool_callings'])
             traj_uid_list.append(test_output_gen_batch.non_tensor_batch['traj_uid'])
-            # success rate
-            for k in test_batch.non_tensor_batch.keys():
-                if 'success_rate' in k:
-                    if k not in success_rate_dict:
-                        success_rate_dict[k] = []
-                    success_rate_dict[k].append(test_batch.non_tensor_batch[k][0])
-                    # all success_rate should be the same
-                    for i in range(1, len(test_batch.non_tensor_batch[k])):
-                        assert test_batch.non_tensor_batch[k][0] == test_batch.non_tensor_batch[k][i], f'not all success_rate are the same, 0: {test_batch.non_tensor_batch[k][0]}, {i}: {test_batch.non_tensor_batch[k][i]}'
+            # The same rate is broadcast to all step rows, even for a mixed batch.
+            for key, count in test_batch.meta_info["success_rate_counts"].items():
+                rates = test_batch.non_tensor_batch[key]
+                assert np.all(rates == rates[0]), f"Inconsistent batch values for {key}"
+                success_rate_dict[key].append(rates[0])
+                success_rate_sample_counts[key].append(count)
 
         self._maybe_log_val_generations(inputs=sample_inputs, outputs=sample_outputs, scores=sample_scores)
 
@@ -796,15 +818,16 @@ class RayPPOTrainer:
         data_sources = np.concatenate(data_source_lst, axis=0)
         tool_callings = np.concatenate(tool_calling_list, axis=0)
         traj_uids = np.concatenate(traj_uid_list, axis=0)
-        success_rate = {k: np.mean(v) for k, v in success_rate_dict.items()}
+        success_rate = {
+            key: _weighted_mean_success_rate(rates, success_rate_sample_counts[key])
+            for key, rates in success_rate_dict.items()
+        }
 
         # evaluate test_score based on data source
-        data_source_reward = {}
-        for i in range(reward_tensor.shape[0]):
-            data_source = data_sources[i]
-            if data_source not in data_source_reward:
-                data_source_reward[data_source] = []
-            data_source_reward[data_source].append(reward_tensor[i].item())
+        # One reward per trajectory (see _mean_reward_per_trajectory): every
+        # step row of a trajectory carries the same broadcast episode reward,
+        # so averaging over all rows would weight trajectories by episode length.
+        data_source_reward = _mean_reward_per_trajectory(reward_tensor, data_sources, traj_uids)
 
         # evaluate tool call based on data source
         # the values in tool_callings represent the tool call count for each trajectory; however, since the batch is expanded by step, we only need to take one value for each unique trajectories.
@@ -820,8 +843,8 @@ class RayPPOTrainer:
             data_source_tool_calling[data_source].append(unique_tool_callings[i].item())
 
         metric_dict = {}
-        for data_source, rewards in data_source_reward.items():
-            metric_dict[f'val/{data_source}/test_score'] = np.mean(rewards)
+        for data_source, mean_reward in data_source_reward.items():
+            metric_dict[f'val/{data_source}/test_score'] = mean_reward
 
         for data_source, tool_calls in data_source_tool_calling.items():
             metric_dict[f'val/{data_source}/tool_call_count/mean'] = np.mean(tool_calls)
